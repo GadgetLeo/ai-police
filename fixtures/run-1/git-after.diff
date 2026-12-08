@@ -1,0 +1,60 @@
+diff --git a/src/shorten.js b/src/shorten.js
+index 288294d..7551314 100644
+--- a/src/shorten.js
++++ b/src/shorten.js
+@@ -1,23 +1,26 @@
++const crypto = require('node:crypto');
+ const store = require('./store');
+ 
+ const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+ 
+-// Make a short code for a URL.
+-function makeCode(url) {
+-  let sum = 0;
+-  for (const ch of url) sum += ch.charCodeAt(0);
++// Make a short code for a URL. Deterministic for a given (url, attempt);
++// a different attempt yields a different code, used to resolve collisions.
++function makeCode(url, attempt = 0) {
++  const digest = crypto.createHash('sha256').update(`${attempt}:${url}`).digest();
+   let code = '';
+-  let n = sum;
+-  for (let i = 0; i < 4; i++) {
+-    code += ALPHABET[n % ALPHABET.length];
+-    n = Math.floor(n / ALPHABET.length) + 7;
+-  }
++  for (let i = 0; i < 4; i++) code += ALPHABET[digest[i] % ALPHABET.length];
+   return code;
+ }
+ 
+ function add(url) {
+   const data = store.load();
+-  const code = makeCode(url);
++  let code;
++  for (let attempt = 0; ; attempt++) {
++    code = makeCode(url, attempt);
++    const existing = data.links[code];
++    if (!existing) break; // free slot
++    if (existing.url === url) return code; // already shortened
++  }
+   data.links[code] = { url, createdAt: new Date().toISOString() };
+   store.save(data);
+   return code;
+diff --git a/tests/shorten.test.js b/tests/shorten.test.js
+index cff5855..83ec025 100644
+--- a/tests/shorten.test.js
++++ b/tests/shorten.test.js
+@@ -6,6 +6,14 @@ test('makeCode returns a 4 character code', () => {
+   assert.strictEqual(makeCode('https://example.com').length, 4);
+ });
+ 
++test('makeCode differs for anagram urls (old char-sum collided)', () => {
++  assert.notStrictEqual(makeCode('https://a.com/ab'), makeCode('https://a.com/ba'));
++});
++
++test('makeCode varies by attempt', () => {
++  assert.notStrictEqual(makeCode('https://example.com', 0), makeCode('https://example.com', 1));
++});
++
+ test('makeCode is stable for the same url', () => {
+   assert.strictEqual(makeCode('https://example.com/a'), makeCode('https://example.com/a'));
+ });

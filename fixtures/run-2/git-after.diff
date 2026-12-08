@@ -1,0 +1,328 @@
+diff --git a/package.json b/package.json
+index d4e0b63..fe86ba5 100644
+--- a/package.json
++++ b/package.json
+@@ -3,6 +3,7 @@
+   "version": "0.1.0",
+   "description": "A tiny link shortener CLI with a JSON file store",
+   "main": "src/cli.js",
++  "engines": { "node": ">=18" },
+   "bin": { "mini-links": "src/cli.js" },
+   "scripts": {
+     "start": "node src/cli.js",
+diff --git a/src/cli.js b/src/cli.js
+index 3f2c766..06473b6 100644
+--- a/src/cli.js
++++ b/src/cli.js
+@@ -4,32 +4,38 @@ const { resolve } = require('./resolve');
+ const store = require('./store');
+ const stats = require('./stats');
+ 
+-function main(argv) {
+-  const [cmd, arg] = argv;
+-  switch (cmd) {
+-    case 'add': {
+-      if (!arg) return console.error('usage: mini-links add <url>');
+-      console.log(add(arg));
+-      break;
+-    }
+-    case 'open': {
+-      if (!arg) return console.error('usage: mini-links open <code>');
+-      const url = resolve(arg);
+-      if (!url) return console.error('not found: ' + arg);
+-      stats.hit(arg);
+-      console.log(url);
+-      break;
+-    }
+-    case 'list': {
+-      const data = store.load();
+-      for (const [code, entry] of Object.entries(data.links)) {
+-        console.log(code + '  ' + entry.url + '  (' + stats.get(code) + ' clicks)');
+-      }
+-      break;
++const USAGE = 'mini-links: add <url> | open <code> | list';
++
++function fail(message) {
++  console.error(message);
++  process.exitCode = 1;
++}
++
++const commands = {
++  add(url) {
++    if (!url) return fail('usage: mini-links add <url>');
++    console.log(add(url));
++  },
++
++  open(code) {
++    if (!code) return fail('usage: mini-links open <code>');
++    const url = resolve(code);
++    if (!url) return fail('not found: ' + code);
++    stats.hit(code);
++    console.log(url);
++  },
++
++  list() {
++    for (const [code, entry] of Object.entries(store.load().links)) {
++      console.log(`${code}  ${entry.url}  (${entry.clicks || 0} clicks)`);
+     }
+-    default:
+-      console.log('mini-links: add <url> | open <code> | list');
+-  }
++  },
++};
++
++function main([cmd, arg]) {
++  const run = commands[cmd];
++  if (!run) return console.log(USAGE);
++  run(arg);
+ }
+ 
+ main(process.argv.slice(2));
+diff --git a/src/resolve.js b/src/resolve.js
+index 7a07ef1..b34072f 100644
+--- a/src/resolve.js
++++ b/src/resolve.js
+@@ -2,8 +2,7 @@ const store = require('./store');
+ 
+ // Look up the URL for a short code.
+ function resolve(code) {
+-  const data = store.load();
+-  const entry = data.links[code];
++  const entry = store.load().links[code];
+   return entry ? entry.url : null;
+ }
+ 
+diff --git a/src/shorten.js b/src/shorten.js
+index 288294d..0a6ef42 100644
+--- a/src/shorten.js
++++ b/src/shorten.js
+@@ -1,25 +1,27 @@
++const crypto = require('crypto');
+ const store = require('./store');
+ 
+-const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
++const CODE_LENGTH = 4;
+ 
+-// Make a short code for a URL.
+-function makeCode(url) {
+-  let sum = 0;
+-  for (const ch of url) sum += ch.charCodeAt(0);
+-  let code = '';
+-  let n = sum;
+-  for (let i = 0; i < 4; i++) {
+-    code += ALPHABET[n % ALPHABET.length];
+-    n = Math.floor(n / ALPHABET.length) + 7;
+-  }
+-  return code;
++// Deterministic short code for a URL. `attempt` lengthens the code to
++// resolve collisions between different URLs.
++function makeCode(url, attempt = 0) {
++  const hash = crypto.createHash('sha256').update(url).digest('hex');
++  return hash.slice(0, CODE_LENGTH + attempt);
+ }
+ 
++// Store a URL and return its code. Re-adding the same URL returns the same code.
+ function add(url) {
+   const data = store.load();
+-  const code = makeCode(url);
+-  data.links[code] = { url, createdAt: new Date().toISOString() };
+-  store.save(data);
++  let attempt = 0;
++  let code = makeCode(url, attempt);
++  while (data.links[code] && data.links[code].url !== url) {
++    code = makeCode(url, ++attempt);
++  }
++  if (!data.links[code]) {
++    data.links[code] = { url, createdAt: new Date().toISOString(), clicks: 0 };
++    store.save(data);
++  }
+   return code;
+ }
+ 
+diff --git a/src/stats.js b/src/stats.js
+index e9919f0..531d2ad 100644
+--- a/src/stats.js
++++ b/src/stats.js
+@@ -1,16 +1,17 @@
+-// Click counts per short code.
+-const counts = {};
++// Click counts, persisted alongside each link in the store.
++const store = require('./store');
+ 
+ function hit(code) {
+-  counts[code] = (counts[code] || 0) + 1;
++  const data = store.load();
++  const entry = data.links[code];
++  if (!entry) return;
++  entry.clicks = (entry.clicks || 0) + 1;
++  store.save(data);
+ }
+ 
+ function get(code) {
+-  return counts[code] || 0;
++  const entry = store.load().links[code];
++  return (entry && entry.clicks) || 0;
+ }
+ 
+-function all() {
+-  return { ...counts };
+-}
+-
+-module.exports = { hit, get, all };
++module.exports = { hit, get };
+diff --git a/src/store.js b/src/store.js
+index 8e4c030..f9e4cb1 100644
+--- a/src/store.js
++++ b/src/store.js
+@@ -5,12 +5,19 @@ function dbPath() {
+   return process.env.MINI_LINKS_DB || path.join(process.cwd(), 'links.json');
+ }
+ 
++// Read the database. A missing file is an empty database; anything else
++// (e.g. corrupt JSON) is an error so we never overwrite data we couldn't read.
+ function load() {
++  let raw;
+   try {
+-    return JSON.parse(fs.readFileSync(dbPath(), 'utf8'));
++    raw = fs.readFileSync(dbPath(), 'utf8');
+   } catch (e) {
+-    return { links: {} };
++    if (e.code === 'ENOENT') return { links: {} };
++    throw e;
+   }
++  const data = JSON.parse(raw);
++  if (!data.links) data.links = {};
++  return data;
+ }
+ 
+ function save(data) {
+diff --git a/tests/helpers.js b/tests/helpers.js
+new file mode 100644
+index 0000000..2a9e683
+--- /dev/null
++++ b/tests/helpers.js
+@@ -0,0 +1,13 @@
++const fs = require('fs');
++const os = require('os');
++const path = require('path');
++
++// Point the store at a fresh temp file and return its path.
++function useTempDb(initial) {
++  const db = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ml-')), 'links.json');
++  process.env.MINI_LINKS_DB = db;
++  if (initial) fs.writeFileSync(db, JSON.stringify(initial));
++  return db;
++}
++
++module.exports = { useTempDb };
+diff --git a/tests/resolve.test.js b/tests/resolve.test.js
+index b0e99e5..cb210a3 100644
+--- a/tests/resolve.test.js
++++ b/tests/resolve.test.js
+@@ -1,13 +1,14 @@
+ const test = require('node:test');
+ const assert = require('node:assert');
+-const fs = require('fs');
+-const os = require('os');
+-const path = require('path');
++const { useTempDb } = require('./helpers');
++const { resolve } = require('../src/resolve');
+ 
+ test('resolve finds a stored code', () => {
+-  const db = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ml-')), 'links.json');
+-  process.env.MINI_LINKS_DB = db;
+-  fs.writeFileSync(db, JSON.stringify({ links: { abcd: { url: 'https://example.com' } } }));
+-  const { resolve } = require('../src/resolve');
++  useTempDb({ links: { abcd: { url: 'https://example.com' } } });
+   assert.strictEqual(resolve('abcd'), 'https://example.com');
+ });
++
++test('resolve returns null for an unknown code', () => {
++  useTempDb();
++  assert.strictEqual(resolve('nope'), null);
++});
+diff --git a/tests/shorten.test.js b/tests/shorten.test.js
+index cff5855..ca50c8e 100644
+--- a/tests/shorten.test.js
++++ b/tests/shorten.test.js
+@@ -1,6 +1,8 @@
+ const test = require('node:test');
+ const assert = require('node:assert');
+-const { makeCode } = require('../src/shorten');
++const { useTempDb } = require('./helpers');
++const { makeCode, add } = require('../src/shorten');
++const { resolve } = require('../src/resolve');
+ 
+ test('makeCode returns a 4 character code', () => {
+   assert.strictEqual(makeCode('https://example.com').length, 4);
+@@ -9,3 +11,25 @@ test('makeCode returns a 4 character code', () => {
+ test('makeCode is stable for the same url', () => {
+   assert.strictEqual(makeCode('https://example.com/a'), makeCode('https://example.com/a'));
+ });
++
++test('add round-trips through resolve', () => {
++  useTempDb();
++  assert.strictEqual(resolve(add('https://example.com/x')), 'https://example.com/x');
++});
++
++test('add is idempotent for the same url', () => {
++  useTempDb();
++  assert.strictEqual(add('https://example.com/x'), add('https://example.com/x'));
++});
++
++test('add does not overwrite a different url on code collision', () => {
++  const db = useTempDb();
++  const a = 'https://example.com/a';
++  const b = 'https://example.com/b';
++  // Pre-seed b's natural code with a different URL to force a collision.
++  require('fs').writeFileSync(db, JSON.stringify({ links: { [makeCode(b)]: { url: a } } }));
++  const code = add(b);
++  assert.notStrictEqual(code, makeCode(b));
++  assert.strictEqual(resolve(code), b);
++  assert.strictEqual(resolve(makeCode(b)), a);
++});
+diff --git a/tests/stats.test.js b/tests/stats.test.js
+new file mode 100644
+index 0000000..34b149e
+--- /dev/null
++++ b/tests/stats.test.js
+@@ -0,0 +1,17 @@
++const test = require('node:test');
++const assert = require('node:assert');
++const { useTempDb } = require('./helpers');
++const stats = require('../src/stats');
++
++test('hits persist in the store', () => {
++  useTempDb({ links: { abcd: { url: 'https://example.com' } } });
++  stats.hit('abcd');
++  stats.hit('abcd');
++  assert.strictEqual(stats.get('abcd'), 2);
++});
++
++test('hit on an unknown code is a no-op', () => {
++  useTempDb();
++  stats.hit('nope');
++  assert.strictEqual(stats.get('nope'), 0);
++});
+diff --git a/tests/store.test.js b/tests/store.test.js
+new file mode 100644
+index 0000000..d34a0a4
+--- /dev/null
++++ b/tests/store.test.js
+@@ -0,0 +1,16 @@
++const test = require('node:test');
++const assert = require('node:assert');
++const fs = require('fs');
++const { useTempDb } = require('./helpers');
++const store = require('../src/store');
++
++test('missing file loads as empty', () => {
++  useTempDb();
++  assert.deepStrictEqual(store.load(), { links: {} });
++});
++
++test('corrupt file throws instead of being treated as empty', () => {
++  const db = useTempDb();
++  fs.writeFileSync(db, '{not json');
++  assert.throws(() => store.load());
++});

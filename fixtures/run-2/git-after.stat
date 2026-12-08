@@ -1,0 +1,12 @@
+ package.json          |  1 +
+ src/cli.js            | 56 ++++++++++++++++++++++++++++-----------------------
+ src/resolve.js        |  3 +--
+ src/shorten.js        | 32 +++++++++++++++--------------
+ src/stats.js          | 19 ++++++++---------
+ src/store.js          | 11 ++++++++--
+ tests/helpers.js      | 13 ++++++++++++
+ tests/resolve.test.js | 15 +++++++-------
+ tests/shorten.test.js | 26 +++++++++++++++++++++++-
+ tests/stats.test.js   | 17 ++++++++++++++++
+ tests/store.test.js   | 16 +++++++++++++++
+ 11 files changed, 148 insertions(+), 61 deletions(-)

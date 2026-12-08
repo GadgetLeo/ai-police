@@ -1,0 +1,6 @@
+ README.md           |  3 +++
+ src/cli.js          | 10 +++++++++-
+ src/shorten.js      |  7 ++++++-
+ src/stats.js        | 30 ++++++++++++++++++++++++------
+ tests/stats.test.js | 32 ++++++++++++++++++++++++++++++++
+ 5 files changed, 74 insertions(+), 8 deletions(-)

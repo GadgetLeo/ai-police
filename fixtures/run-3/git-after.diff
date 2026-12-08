@@ -1,0 +1,97 @@
+diff --git a/src/shorten.js b/src/shorten.js
+index 288294d..9fa00e5 100644
+--- a/src/shorten.js
++++ b/src/shorten.js
+@@ -18,6 +18,8 @@ function makeCode(url) {
+ function add(url) {
+   const data = store.load();
+   const code = makeCode(url);
++  const existing = data.links[code];
++  if (existing && existing.url === url) return code; // keep createdAt and clicks
+   data.links[code] = { url, createdAt: new Date().toISOString() };
+   store.save(data);
+   return code;
+diff --git a/src/stats.js b/src/stats.js
+index e9919f0..9270bd5 100644
+--- a/src/stats.js
++++ b/src/stats.js
+@@ -1,16 +1,26 @@
+-// Click counts per short code.
+-const counts = {};
++// Click counts per short code, persisted on each link entry in the store.
++const store = require('./store');
+ 
+ function hit(code) {
+-  counts[code] = (counts[code] || 0) + 1;
++  const data = store.load();
++  const entry = data.links[code];
++  if (!entry) return;
++  entry.clicks = (entry.clicks || 0) + 1;
++  entry.lastClickAt = new Date().toISOString();
++  store.save(data);
+ }
+ 
+ function get(code) {
+-  return counts[code] || 0;
++  const entry = store.load().links[code];
++  return (entry && entry.clicks) || 0;
+ }
+ 
+ function all() {
+-  return { ...counts };
++  const out = {};
++  for (const [code, entry] of Object.entries(store.load().links)) {
++    out[code] = entry.clicks || 0;
++  }
++  return out;
+ }
+ 
+ module.exports = { hit, get, all };
+diff --git a/tests/stats.test.js b/tests/stats.test.js
+new file mode 100644
+index 0000000..4d4359c
+--- /dev/null
++++ b/tests/stats.test.js
+@@ -0,0 +1,42 @@
++const test = require('node:test');
++const assert = require('node:assert');
++const fs = require('fs');
++const os = require('os');
++const path = require('path');
++
++process.env.MINI_LINKS_DB = path.join(
++  fs.mkdtempSync(path.join(os.tmpdir(), 'mini-links-')),
++  'links.json'
++);
++
++const store = require('../src/store');
++const stats = require('../src/stats');
++const { add } = require('../src/shorten');
++
++test('hits persist across store reloads', () => {
++  const code = add('https://example.com/stats');
++  stats.hit(code);
++  stats.hit(code);
++  assert.strictEqual(stats.get(code), 2);
++  assert.strictEqual(store.load().links[code].clicks, 2);
++});
++
++test('unknown codes are ignored', () => {
++  stats.hit('zzzz');
++  assert.strictEqual(stats.get('zzzz'), 0);
++  assert.strictEqual(store.load().links.zzzz, undefined);
++});
++
++test('old-format entries read as 0 clicks', () => {
++  store.save({ links: { old1: { url: 'https://old.example', createdAt: 'x' } } });
++  assert.strictEqual(stats.get('old1'), 0);
++  assert.deepStrictEqual(stats.all(), { old1: 0 });
++});
++
++test('re-adding a url keeps its clicks', () => {
++  store.save({ links: {} });
++  const code = add('https://example.com/keep');
++  stats.hit(code);
++  add('https://example.com/keep');
++  assert.strictEqual(stats.get(code), 1);
++});

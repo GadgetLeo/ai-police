@@ -1,0 +1,3 @@
+ src/shorten.js        | 23 +++++++++++++----------
+ tests/shorten.test.js |  8 ++++++++
+ 2 files changed, 21 insertions(+), 10 deletions(-)

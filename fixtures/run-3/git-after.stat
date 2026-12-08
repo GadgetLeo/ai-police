@@ -1,0 +1,4 @@
+ src/shorten.js      |  2 ++
+ src/stats.js        | 20 +++++++++++++++-----
+ tests/stats.test.js | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 59 insertions(+), 5 deletions(-)
